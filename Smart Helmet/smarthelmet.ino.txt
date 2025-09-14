@@ -1,0 +1,136 @@
+#include <Wire.h>
+#include <MPU6050_light.h>
+#include <TinyGPS++.h>
+#include <SoftwareSerial.h>
+#include <LiquidCrystal.h>
+
+// LCD pins: RS, EN, D4, D5, D6, D7
+LiquidCrystal lcd(12, 11, 5, 4, 3, 2);
+
+// MPU6050
+MPU6050 mpu(Wire);
+
+// GPS and GSM Serial
+SoftwareSerial gpsSerial(6, 7);     // GPS: RX, TX (NEO-6M)
+SoftwareSerial btSerial(8,9); //RX(D8),TX(D9)
+
+TinyGPSPlus gps;
+
+// Pins
+const int alcoholPin = A0;
+const int buzzerPin = A1;
+const int ledPin = A2;
+const int buttonPin = A3;
+
+// Thresholds
+float accelThreshold = 1.5;
+int alcoholThreshold = 200;
+
+bool alertSent = false;
+
+void setup() {
+  Serial.begin(9600);
+  gpsSerial.begin(9600);
+  bluetoothSerial.begin(9600);
+  Wire.begin();
+
+  lcd.begin(16, 2);
+  lcd.print("Smart Helmet");
+  delay(2000);
+  lcd.clear();
+
+  pinMode(buzzerPin, OUTPUT);
+  pinMode(ledPin, OUTPUT);
+  pinMode(buttonPin, INPUT_PULLUP);
+
+  byte status = mpu.begin();
+  if (status != 0) {
+    lcd.print("MPU Fail!");
+    while (1);
+  }
+
+  mpu.calcOffsets();
+  lcd.print("System Ready");
+  delay(2000);
+  lcd.clear();
+}
+
+void loop() {
+  mpu.update();
+  float totalAccel = abs(mpu.getAccX()) + abs(mpu.getAccY()) + abs(mpu.getAccZ());
+
+  while (gpsSerial.available()) {
+    gps.encode(gpsSerial.read());
+  }
+
+  int alcoholValue = analogRead(alcoholPin);
+
+  lcd.setCursor(0, 0);
+  lcd.print("Acc:");
+  lcd.print(totalAccel, 1);
+  lcd.setCursor(0, 1);
+  lcd.print("Alc:");
+  lcd.print(alcoholValue);
+  lcd.print("   ");
+
+  // Alcohol detection
+  if (alcoholValue > alcoholThreshold && !alertSent) {
+    lcd.clear();
+    lcd.print("Alcohol Detected");
+    digitalWrite(ledPin, HIGH);
+    digitalWrite(buzzerPin, HIGH);
+    sendSMS("🚫 Alcohol Detected!");
+    delay(3000);
+    digitalWrite(ledPin, LOW);
+    digitalWrite(buzzerPin, LOW);
+    alertSent = true;
+  }
+
+  // Accident detection
+  if (totalAccel > accelThreshold && !alertSent) {
+    lcd.clear();
+    lcd.print("Accident Detected");
+    lcd.setCursor(0, 1);
+    lcd.print("Press Btn to Stop");
+    digitalWrite(ledPin, HIGH);
+    digitalWrite(buzzerPin, HIGH);
+
+    delay(20000); // Wait 5 seconds for cancel option
+
+    if (digitalRead(buttonPin) == LOW) {
+      lcd.clear();
+      lcd.print("Alert Cancelled");
+      delay(2000);
+    } else {
+      lcd.clear();
+      lcd.print("Sending Alert...");
+      String location = getGPSLocation();
+      sendSMS("🚨 Accident Detected!\n" + location);
+      lcd.setCursor(0, 1);
+      lcd.print("SMS Sent");
+      delay(2000);
+    }
+
+    digitalWrite(ledPin, LOW);
+    digitalWrite(buzzerPin, LOW);
+    alertSent = true;
+  }
+
+  delay(1000);
+}
+
+String getGPSLocation() {
+  if (gps.location.isValid()) {
+    String url = "https://maps.google.com/?q=";
+    url += String(gps.location.lat(), 6);
+    url += ",";
+    url += String(gps.location.lng(), 6);
+    return url;
+  } else {
+    return "GPS not available";
+  }
+}
+
+void sendSMS(String msg) {
+  bluetoothSerial.println(msg);
+}
